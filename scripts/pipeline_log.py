@@ -5,6 +5,8 @@ pipeline_log.py - 블로그 자동 발행 단계별 기록 (틈워크 파일럿 
   - 단계ID(S1~S9)는 sero-hq docs/teumwork 의 단계표와 같다.
   - 모델·프롬프트 버전(프롬프트 해시)을 함께 적어, 버전이 바뀌면 검수 통계를 새로 쌓을 수 있게 한다.
   - 탈락·오류도 남긴다. 기록 실패는 발행을 막지 않는다.
+  - 작업 중 받은 API 응답의 토큰 사용량을 모델별로 모아 S9 detail.usage 에 남긴다
+    (건당 AI 비용 산출용. 금액 환산은 단가표를 따로 적용한다).
 
 요약 보기:
   python pipeline_log.py              # 이번 달 단계별 통과율
@@ -36,7 +38,41 @@ STEPS = {  # 단계ID: (단계명, 단계유형, 위험등급)
 }
 
 _lock = threading.Lock()
-_task = {"id": None, "seq": 0}
+_task = {"id": None, "seq": 0, "usage": {}, "seen": set()}
+
+USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def add_usage(response) -> None:
+    """진행 중인 작업에 응답 1건의 토큰 사용량을 더한다 (같은 응답은 한 번만)."""
+    usage = getattr(response, "usage", None)
+    if not _task["id"] or usage is None:
+        return
+    rid = getattr(response, "id", None)
+    with _lock:
+        if rid:
+            if rid in _task["seen"]:
+                return
+            _task["seen"].add(rid)
+        m = _task["usage"].setdefault(getattr(response, "model", "") or "unknown", {"calls": 0})
+        m["calls"] += 1
+        for f in USAGE_FIELDS:
+            m[f] = m.get(f, 0) + (getattr(usage, f, 0) or 0)
+        stu = getattr(usage, "server_tool_use", None)
+        if stu is not None:
+            m["web_search_requests"] = m.get("web_search_requests", 0) + (getattr(stu, "web_search_requests", 0) or 0)
+
+
+def _register_hook():
+    try:
+        import claude_client
+    except ImportError:
+        return
+    if add_usage not in claude_client.usage_hooks:
+        claude_client.usage_hooks.append(add_usage)
+
+
+_register_hook()
 
 
 def now() -> datetime:
@@ -62,6 +98,7 @@ def _write(row: dict):
 def start(topic: str, category: str, slot: str = "") -> str:
     _task["seq"] += 1
     _task["id"] = f"B{now():%y%m%d-%H%M}-{_task['seq']}"
+    _task["usage"], _task["seen"] = {}, set()
     step("S1", "통과", detail={"topic": topic, "category": category, "slot": slot})
     return _task["id"]
 
@@ -81,8 +118,12 @@ def step(step_id: str, result: str, model: str = "", prompt: str = "", sub: str 
 
 
 def finish(result: str, slug: str = "", reason: str = ""):
-    step("S9", result, detail={"slug": slug, "reason": reason[:300]})
+    detail = {"slug": slug, "reason": reason[:300]}
+    if _task["usage"]:
+        detail["usage"] = {k: _task["usage"][k] for k in sorted(_task["usage"])}
+    step("S9", result, detail=detail)
     _task["id"] = None
+    _task["usage"], _task["seen"] = {}, set()
 
 
 # ──────────────────────────────────────────────

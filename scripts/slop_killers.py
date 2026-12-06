@@ -146,6 +146,7 @@ def _review_one(rv: dict, title: str, content: str, plan: dict | None, lint_note
             model=claude_client.MODEL, max_tokens=4000, system=system,
             messages=[{"role": "user", "content": user}],
             output_format=Verdict, output_config={"effort": "low"})
+        claude_client.record_usage(r)
         v = r.parsed_output
     except Exception as e:  # 심사 호출 실패는 통과로 치지 않는다
         return {"id": rv["id"], "name": rv["name"], "passed": False, "score": 0, "error": str(e)[:200], "issues": []}

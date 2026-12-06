@@ -36,6 +36,7 @@ def run(topic: str, context: str, max_searches: int = 8, max_fetches: int = 5) -
     for _ in range(4):  # pause_turn 이면 같은 대화를 다시 보내 이어서 진행
         resp = client.messages.create(model=claude_client.MODEL, max_tokens=16000, system=SYSTEM,
                                       tools=tools, messages=messages, output_config={"effort": "medium"})
+        claude_client.record_usage(resp)
         if resp.stop_reason != "pause_turn":
             break
         messages = messages + [{"role": "assistant", "content": resp.content}]

@@ -50,6 +50,7 @@ def plan(topic_title: str, category: str, block: str) -> Angle:
         model=claude_client.MODEL, max_tokens=8000, system=SYSTEM,
         messages=[{"role": "user", "content": user}],
         output_format=Angle, output_config={"effort": "medium"})
+    claude_client.record_usage(r)
     if r.parsed_output is None:
         raise RuntimeError("각도 설계 실패")
     return r.parsed_output
