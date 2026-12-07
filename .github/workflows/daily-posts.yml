@@ -103,6 +103,26 @@ jobs:
           if [ -n "$COUNT" ]; then CMD="$CMD --count $COUNT"; fi
           $CMD
 
+      # ── MDX 사전 검사: 깨진 글 1편이 사이트 배포 전체를 막지 않게 (2026-11-26 사고 재발 방지) ──
+      - name: Setup Node (MDX 검사용)
+        if: ${{ github.event.inputs.social_only != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install MDX 검사 의존성
+        id: npm
+        if: ${{ github.event.inputs.social_only != 'true' }}
+        continue-on-error: true
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: MDX 사전 검사 (실패 글은 content/quarantine/ 으로)
+        id: mdx
+        if: ${{ github.event.inputs.social_only != 'true' && steps.npm.outcome == 'success' }}
+        continue-on-error: true
+        run: node scripts/check_mdx.mjs --changed --quarantine
+
       - name: Commit and push blog posts
         id: commit
         if: ${{ github.event.inputs.social_only != 'true' }}
@@ -112,6 +132,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add content/posts/*.mdx
+          git add content/quarantine/*.mdx 2>/dev/null || true
           git add -f scripts/publish_history.json || true
           git add -f scripts/keyword_cache.json || true
           git add -f scripts/news_seen.json || true
@@ -171,6 +192,25 @@ jobs:
         run: |
           cd scripts
           python daily_publish.py --qc --qc-days 3
+
+      - name: Alert owner on MDX error
+        if: ${{ steps.mdx.outcome == 'failure' || steps.npm.outcome == 'failure' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NPM_FAILED: ${{ steps.npm.outcome == 'failure' }}
+        run: |
+          if [ "$NPM_FAILED" = true ]; then
+            echo "::warning::MDX 검사 의존성 설치 실패 — 이번 실행은 검사 없이 커밋했습니다"
+            MSG="[MDX 검사 건너뜀] $(TZ=Asia/Seoul date '+%m-%d %H:%M') 의존성 설치 실패로 새 글을 검사하지 못했어요."
+          else
+            echo "::warning::MDX 컴파일 실패 글을 content/quarantine/ 으로 옮겼습니다"
+            MSG="[MDX 오류] $(TZ=Asia/Seoul date '+%m-%d %H:%M') 깨진 글을 content/quarantine/ 으로 옮겼어요(사이트 배포는 계속됨). 고친 뒤 content/posts 로 되돌려 주세요."
+          fi
+          [ -z "$TELEGRAM_BOT_TOKEN" ] && exit 0
+          MSG="$MSG
+          ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -s -o /dev/null "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=${MSG}" || true
 
       - name: Alert owner on failure
         if: failure()
